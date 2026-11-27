@@ -5,6 +5,7 @@ import {buildBeautifyFilter, resolveClampedBorderPx} from '../utils/cropCanvas';
 
 interface CropWorkspaceProps {
     imageSrc: string;
+    originalImageSrc: string;
     aspectRatio: number;
     targetWidthPx: number;
     targetHeightPx: number;
@@ -15,6 +16,8 @@ interface CropWorkspaceProps {
     crop: Point;
     zoom: number;
     showGrid: boolean;
+    showOriginal: boolean;
+    onToggleOriginal: () => void;
     onCropChange: (location: Point) => void;
     onZoomChange: (zoom: number) => void;
     onToggleGrid: () => void;
@@ -27,6 +30,7 @@ const MAX_ZOOM = 5;
 
 export function CropWorkspace({
                                   imageSrc,
+                                  originalImageSrc,
                                   aspectRatio,
                                   targetWidthPx,
                                   targetHeightPx,
@@ -37,6 +41,8 @@ export function CropWorkspace({
                                   crop,
                                   zoom,
                                   showGrid,
+                                  showOriginal,
+                                  onToggleOriginal,
                                   onCropChange,
                                   onZoomChange,
                                   onToggleGrid,
@@ -75,7 +81,7 @@ export function CropWorkspace({
             <div
                 className="relative h-[50vh] min-h-[320px] w-full flex-1 bg-slate-950 sm:h-[58vh] lg:h-full lg:min-h-[520px]">
                 <Cropper
-                    image={imageSrc}
+                    image={showOriginal ? originalImageSrc : imageSrc}
                     crop={crop}
                     zoom={zoom}
                     aspect={aspectRatio}
@@ -95,7 +101,7 @@ export function CropWorkspace({
                             boxShadow: cropAreaBoxShadow,
                         },
                         mediaStyle: {
-                            filter: buildBeautifyFilter(beautify),
+                            filter: showOriginal ? 'none' : buildBeautifyFilter(beautify),
                         },
                     }}
                 />
@@ -142,6 +148,19 @@ export function CropWorkspace({
                 </div>
 
                 <div className="flex items-center gap-2">
+                    <button
+                        type="button"
+                        onClick={onToggleOriginal}
+                        aria-label={showOriginal ? 'Show edited photo' : 'Show original photo'}
+                        aria-pressed={showOriginal}
+                        className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
+                            showOriginal
+                                ? 'border-indigo-500/60 bg-indigo-500/15 text-indigo-200'
+                                : 'border-slate-700 bg-slate-800 text-slate-300 hover:text-white'
+                        }`}
+                    >
+                        {showOriginal ? 'Show edited' : 'Before / After'}
+                    </button>
                     <button
                         type="button"
                         onClick={onToggleGrid}

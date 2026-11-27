@@ -98,6 +98,14 @@ describe('Precision Image Cropper App', () => {
         expect(screen.getAllByAltText('2×2 in')[0]).toHaveStyle({
             filter: 'brightness(100%) contrast(100%) saturate(150%) sepia(0%)',
         });
+        fireEvent.click(screen.getByRole('button', {name: 'Undo'}));
+        expect(screen.getByLabelText('Saturation')).toHaveValue('100');
+        fireEvent.click(screen.getByRole('button', {name: 'Redo'}));
+        expect(screen.getByLabelText('Saturation')).toHaveValue('150');
+        fireEvent.keyDown(window, {key: 'z', ctrlKey: true});
+        expect(screen.getByLabelText('Saturation')).toHaveValue('100');
+        fireEvent.keyDown(window, {key: 'z', ctrlKey: true, shiftKey: true});
+        expect(screen.getByLabelText('Saturation')).toHaveValue('150');
 
         // Apply 4x6 Six 2x2 template
         fireEvent.click(screen.getByRole('button', {name: /4×6 in: six 2×2 in grid/i}));

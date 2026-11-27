@@ -1,5 +1,5 @@
 import {useEffect, useRef, useState, type ChangeEvent} from 'react';
-import {ImagePlus, Plus, Scissors, Sparkles, Trash2} from 'lucide-react';
+import {ImagePlus, Plus, Scissors, Sparkles, Trash2, Upload} from 'lucide-react';
 import type {ComboSlotGroup, DimensionUnit, SheetConfig} from '../types/cropper';
 import {
     DIMENSION_OPTIONS_BY_UNIT,
@@ -22,6 +22,7 @@ interface ComboSheetControlsProps {
     onUpdateGroup: (groupId: string, patch: Partial<ComboSlotGroup>) => void;
     onRemoveGroup: (groupId: string) => void;
     onFillRemainingWithGroup: (groupId: string) => void;
+    onBatchUpload: (files: File[]) => void;
     validationError?: string | null;
 }
 
@@ -57,10 +58,12 @@ export function ComboSheetControls({
                                        onUpdateGroup,
                                        onRemoveGroup,
                                        onFillRemainingWithGroup,
+                                       onBatchUpload,
                                        validationError,
                                    }: ComboSheetControlsProps) {
     const sheetOptions = DIMENSION_OPTIONS_BY_UNIT[sheet.unit];
     const fileInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+    const batchInputRef = useRef<HTMLInputElement>(null);
     const [customDpiInput, setCustomDpiInput] = useState(String(dpi));
     const [dpiError, setDpiError] = useState<string | null>(null);
     const [useCustomDpi, setUseCustomDpi] = useState(
@@ -79,14 +82,14 @@ export function ComboSheetControls({
             return;
         }
 
-        const dimensions = [
+        const dimensions: [number, DimensionUnit][] = [
             [sheet.width, sheet.unit],
             [sheet.height, sheet.unit],
-            ...groups.flatMap((group) => [
+            ...groups.flatMap((group): [number, DimensionUnit][] => [
                 [group.width, group.unit],
                 [group.height, group.unit],
             ]),
-        ] as const;
+        ];
         if (dimensions.some(([value, unit]) => toPixels(value, unit, nextDpi) > MAX_OUTPUT_PX)) {
             setDpiError(`Dimensions cannot exceed ${MAX_OUTPUT_PX}px per side at ${nextDpi} DPI.`);
             return;
@@ -253,6 +256,37 @@ export function ComboSheetControls({
                         </label>
 
                         <label className="block">
+                            <span className="mb-1 block text-[11px] font-medium text-slate-400">Sheet Margin</span>
+                            <select
+                                aria-label="Sheet margin"
+                                value={String(sheet.marginMm ?? 0)}
+                                onChange={(e) => onSheetChange({...sheet, marginMm: Number(e.target.value)})}
+                                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
+                            >
+                                <option value="0">0 mm</option>
+                                <option value="2">2 mm</option>
+                                <option value="3">3 mm</option>
+                                <option value="5">5 mm</option>
+                                <option value="10">10 mm</option>
+                            </select>
+                        </label>
+
+                        <label className="block">
+                            <span className="mb-1 block text-[11px] font-medium text-slate-400">Photo Bleed</span>
+                            <select
+                                aria-label="Photo bleed"
+                                value={String(sheet.bleedMm ?? 0)}
+                                onChange={(e) => onSheetChange({...sheet, bleedMm: Number(e.target.value)})}
+                                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
+                            >
+                                <option value="0">0 mm</option>
+                                <option value="1">1 mm</option>
+                                <option value="2">2 mm</option>
+                                <option value="3">3 mm</option>
+                            </select>
+                        </label>
+
+                        <label className="block">
                             <span className="mb-1 block text-[11px] font-medium text-slate-400">Print Quality</span>
                             <select
                                 aria-label="Sheet print quality"
@@ -345,14 +379,36 @@ export function ComboSheetControls({
           <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
             Photo Slots ({groups.reduce((sum, g) => sum + g.quantity, 0)} total)
           </span>
-                        <button
-                            type="button"
-                            onClick={onAddGroup}
-                            className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1 text-xs font-medium text-indigo-200 hover:bg-indigo-500/25"
-                        >
-                            <Plus className="h-3.5 w-3.5"/>
-                            <span>Add Size</span>
-                        </button>
+                        <div className="flex gap-1.5">
+                            <input
+                                ref={batchInputRef}
+                                type="file"
+                                accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                                multiple
+                                aria-label="Upload photos in batch"
+                                className="hidden"
+                                onChange={(event) => {
+                                    onBatchUpload(Array.from(event.target.files ?? []));
+                                    event.target.value = '';
+                                }}
+                            />
+                            <button
+                                type="button"
+                                onClick={() => batchInputRef.current?.click()}
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700"
+                            >
+                                <Upload className="h-3.5 w-3.5"/>
+                                <span>Batch Upload</span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={onAddGroup}
+                                className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1 text-xs font-medium text-indigo-200 hover:bg-indigo-500/25"
+                            >
+                                <Plus className="h-3.5 w-3.5"/>
+                                <span>Add Size</span>
+                            </button>
+                        </div>
                     </div>
 
                     <div className="space-y-2">

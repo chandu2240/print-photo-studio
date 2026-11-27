@@ -1,6 +1,6 @@
 import {useEffect, useMemo, useRef, useState, type ChangeEvent} from 'react';
 import type {Point} from 'react-easy-crop';
-import {Crop, ImageUp, LayoutGrid, Trash2} from 'lucide-react';
+import {Crop, ImageUp, LayoutGrid, Redo2, Trash2, Undo2} from 'lucide-react';
 import {DropzoneUploader, validateImageFile} from './components/DropzoneUploader';
 import {PresetSelector} from './components/PresetSelector';
 import {CropWorkspace} from './components/CropWorkspace';
@@ -34,6 +34,12 @@ import {
 } from './utils/cropCanvas';
 import {calculateMaxAdditionalForGroup, packComboSheet} from './utils/sheetPacker';
 import {createBackgroundRemovedImage} from './utils/imageBackground';
+import {useUndoRedo} from './hooks/useUndoRedo';
+import {TransformControls} from './components/TransformControls';
+import {createTransformedImage} from './utils/imageTransform';
+import {exportImageAsPdf} from './utils/pdfExport';
+import {SavedPresetsControls, type SavedPreset} from './components/SavedPresetsControls';
+import type {BackgroundBrushStroke} from './types/cropper';
 
 const INITIAL_SHEET: SheetConfig = {
     width: 4,
@@ -41,6 +47,8 @@ const INITIAL_SHEET: SheetConfig = {
     unit: 'in',
     backgroundColor: '#ffffff',
     gapMm: 0,
+    marginMm: 0,
+    bleedMm: 0,
     showCutGuides: true,
 };
 
@@ -48,6 +56,30 @@ const INITIAL_COMBO_GROUPS: ComboSlotGroup[] = [
     {id: 'slot-1', width: 2, height: 2, unit: 'in', quantity: 2},
     {id: 'slot-2', width: 1, height: 1, unit: 'in', quantity: 12},
 ];
+
+interface EditorSnapshot {
+    crop: Point;
+    zoom: number;
+    croppedAreaPixels: PixelArea | null;
+    widthValue: number;
+    heightValue: number;
+    unit: DimensionUnit;
+    dpi: number;
+    border: BorderConfig;
+    beautify: BeautifyConfig;
+    replacePhotoBackground: boolean;
+    photoBackgroundColor: string;
+    backgroundTolerance: number;
+    backgroundEdgeSoftness: number;
+    backgroundBrushStrokes: BackgroundBrushStroke[];
+    backgroundBrushMode: BackgroundBrushStroke['mode'];
+    backgroundBrushRadius: number;
+    rotation: number;
+    flipHorizontal: boolean;
+    flipVertical: boolean;
+    sheet: SheetConfig;
+    comboGroups: ComboSlotGroup[];
+}
 
 export function App() {
     const [mode, setMode] = useState<AppMode>('single');
@@ -58,7 +90,10 @@ export function App() {
     const [photoBackgroundColor, setPhotoBackgroundColor] = useState('#ffffff');
     const [backgroundTolerance, setBackgroundTolerance] = useState(35);
     const [backgroundEdgeSoftness, setBackgroundEdgeSoftness] = useState(35);
-    const [backgroundRemovedSrc, setBackgroundRemovedSrc] = useState<string | null>(null);
+    const [backgroundBrushStrokes, setBackgroundBrushStrokes] = useState<BackgroundBrushStroke[]>([]);
+    const [backgroundBrushMode, setBackgroundBrushMode] = useState<BackgroundBrushStroke['mode']>('remove');
+    const [backgroundBrushRadius, setBackgroundBrushRadius] = useState(0.03);
+    const [backgroundRemovedImage, setBackgroundRemovedImage] = useState<{source: string; url: string} | null>(null);
     const [comboBackgroundSources, setComboBackgroundSources] = useState<Record<string, string>>({});
     const [isRemovingBackground, setIsRemovingBackground] = useState(false);
     const [isProcessingComboBackgrounds, setIsProcessingComboBackgrounds] = useState(false);
@@ -86,6 +121,13 @@ export function App() {
     const [crop, setCrop] = useState<Point>({x: 0, y: 0});
     const [zoom, setZoom] = useState<number>(1);
     const [showGrid, setShowGrid] = useState<boolean>(true);
+    const [rotation, setRotation] = useState(0);
+    const [flipHorizontal, setFlipHorizontal] = useState(false);
+    const [flipVertical, setFlipVertical] = useState(false);
+    const [transformedSources, setTransformedSources] = useState<Record<string, string>>({});
+    const [transformedSignature, setTransformedSignature] = useState('');
+    const [isTransforming, setIsTransforming] = useState(false);
+    const [showOriginalPreview, setShowOriginalPreview] = useState(false);
     const [croppedAreaPixels, setCroppedAreaPixels] = useState<PixelArea | null>(null);
 
     // Combo sheet state
@@ -101,6 +143,64 @@ export function App() {
     const [exportError, setExportError] = useState<string | null>(null);
 
     const replaceInputRef = useRef<HTMLInputElement>(null);
+    const comboPhotoUrlsRef = useRef(new Set<string>());
+    const backgroundUrlsRef = useRef(new Set<string>());
+    const comboBackgroundUrlsRef = useRef(new Set<string>());
+    const comboBackgroundBySourceRef = useRef(new Map<string, string>());
+    const transformUrlsRef = useRef(new Set<string>());
+    const singlePreviewTransformRef = useRef<{imageSrc: string; source: string} | null>(null);
+
+    const editorSnapshot: EditorSnapshot = {
+        crop,
+        zoom,
+        croppedAreaPixels,
+        widthValue,
+        heightValue,
+        unit,
+        dpi,
+        border,
+        beautify,
+        replacePhotoBackground,
+        photoBackgroundColor,
+        backgroundTolerance,
+        backgroundEdgeSoftness,
+        backgroundBrushStrokes,
+        backgroundBrushMode,
+        backgroundBrushRadius,
+        rotation,
+        flipHorizontal,
+        flipVertical,
+        sheet,
+        comboGroups,
+    };
+
+    const restoreEditorSnapshot = (snapshot: EditorSnapshot) => {
+        setCrop(snapshot.crop);
+        setZoom(snapshot.zoom);
+        setCroppedAreaPixels(snapshot.croppedAreaPixels);
+        setWidthValue(snapshot.widthValue);
+        setHeightValue(snapshot.heightValue);
+        setUnit(snapshot.unit);
+        setDpi(snapshot.dpi);
+        setBorder(snapshot.border);
+        setBeautify(snapshot.beautify);
+        setReplacePhotoBackground(snapshot.replacePhotoBackground);
+        setPhotoBackgroundColor(snapshot.photoBackgroundColor);
+        setBackgroundTolerance(snapshot.backgroundTolerance);
+        setBackgroundEdgeSoftness(snapshot.backgroundEdgeSoftness);
+        setBackgroundBrushStrokes(snapshot.backgroundBrushStrokes);
+        setBackgroundBrushMode(snapshot.backgroundBrushMode);
+        setBackgroundBrushRadius(snapshot.backgroundBrushRadius);
+        setRotation(snapshot.rotation);
+        setFlipHorizontal(snapshot.flipHorizontal);
+        setFlipVertical(snapshot.flipVertical);
+        setSheet(snapshot.sheet);
+        setComboGroups(snapshot.comboGroups);
+        setComboValidationError(null);
+        setBackgroundError(null);
+        setExportSuccess(false);
+    };
+    const history = useUndoRedo(editorSnapshot, restoreEditorSnapshot);
 
     useEffect(() => {
         return () => {
@@ -110,43 +210,66 @@ export function App() {
         };
     }, [imageSrc]);
 
+    useEffect(() => () => {
+        comboPhotoUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+        comboPhotoUrlsRef.current.clear();
+        backgroundUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+        comboBackgroundUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+        transformUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+        comboBackgroundBySourceRef.current.clear();
+    }, []);
+
     useEffect(() => {
-        setBackgroundRemovedSrc(null);
-        setBackgroundError(null);
         if (mode !== 'single' || !imageSrc || !replacePhotoBackground) {
             setIsRemovingBackground(false);
             return;
         }
 
         let cancelled = false;
+        const abortController = new AbortController();
         let generatedUrl: string | null = null;
+        setBackgroundError(null);
         setIsRemovingBackground(true);
-        createBackgroundRemovedImage(imageSrc, backgroundTolerance, backgroundEdgeSoftness)
-            .then((url) => {
-                generatedUrl = url;
-                if (cancelled) URL.revokeObjectURL(url);
-                else setBackgroundRemovedSrc(url);
-            })
-            .catch((err: unknown) => {
-                if (!cancelled) {
-                    setBackgroundError(
-                        err instanceof Error ? err.message : 'Unable to replace the photo background.',
-                    );
-                }
-            })
-            .finally(() => {
-                if (!cancelled) setIsRemovingBackground(false);
-            });
+        const timeoutId = window.setTimeout(() => {
+            createBackgroundRemovedImage(
+                imageSrc,
+                backgroundTolerance,
+                backgroundEdgeSoftness,
+                backgroundBrushStrokes,
+                abortController.signal,
+            )
+                .then((url) => {
+                    generatedUrl = url;
+                    if (cancelled) {
+                        URL.revokeObjectURL(url);
+                        return;
+                    }
+                    backgroundUrlsRef.current.add(url);
+                    setBackgroundRemovedImage({source: imageSrc, url});
+                    generatedUrl = null;
+                })
+                .catch((err: unknown) => {
+                    if (!cancelled && !(err instanceof DOMException && err.name === 'AbortError')) {
+                        setBackgroundError(
+                            err instanceof Error ? err.message : 'Unable to replace the photo background.',
+                        );
+                    }
+                })
+                .finally(() => {
+                    if (!cancelled) setIsRemovingBackground(false);
+                });
+        }, 120);
 
         return () => {
             cancelled = true;
+            window.clearTimeout(timeoutId);
+            abortController.abort();
             if (generatedUrl) URL.revokeObjectURL(generatedUrl);
         };
-    }, [imageSrc, mode, replacePhotoBackground, backgroundTolerance, backgroundEdgeSoftness]);
+    }, [imageSrc, mode, replacePhotoBackground, backgroundTolerance, backgroundEdgeSoftness, backgroundBrushStrokes]);
 
     useEffect(() => {
         if (mode !== 'combo' || !replacePhotoBackground) {
-            setComboBackgroundSources({});
             setIsProcessingComboBackgrounds(false);
             return;
         }
@@ -159,8 +282,8 @@ export function App() {
         if (sources.length === 0) return;
 
         let cancelled = false;
+        const abortController = new AbortController();
         const generatedUrls: string[] = [];
-        setComboBackgroundSources({});
         setBackgroundError(null);
         setIsProcessingComboBackgrounds(true);
 
@@ -170,16 +293,32 @@ export function App() {
                     source,
                     backgroundTolerance,
                     backgroundEdgeSoftness,
+                    [],
+                    abortController.signal,
                 );
                 generatedUrls.push(processed);
                 return [source, processed] as const;
             }),
         )
             .then((entries) => {
-                if (!cancelled) setComboBackgroundSources(Object.fromEntries(entries));
+                if (cancelled) {
+                    generatedUrls.forEach((url) => URL.revokeObjectURL(url));
+                    generatedUrls.length = 0;
+                    return;
+                }
+                const nextSources = Object.fromEntries(entries);
+                setComboBackgroundSources((current) => ({...current, ...nextSources}));
+                for (const [source, url] of entries) {
+                    comboBackgroundUrlsRef.current.add(url);
+                    comboBackgroundBySourceRef.current.set(source, url);
+                }
+                generatedUrls.length = 0;
             })
             .catch((err: unknown) => {
-                if (!cancelled) {
+                abortController.abort();
+                generatedUrls.forEach((url) => URL.revokeObjectURL(url));
+                generatedUrls.length = 0;
+                if (!cancelled && !(err instanceof DOMException && err.name === 'AbortError')) {
                     setBackgroundError(
                         err instanceof Error ? err.message : 'Unable to replace the photo backgrounds.',
                     );
@@ -191,9 +330,111 @@ export function App() {
 
         return () => {
             cancelled = true;
+            abortController.abort();
             generatedUrls.forEach((url) => URL.revokeObjectURL(url));
         };
     }, [mode, replacePhotoBackground, imageSrc, comboGroups, backgroundTolerance, backgroundEdgeSoftness]);
+
+    const currentBackgroundSource = backgroundRemovedImage?.source === imageSrc
+        ? backgroundRemovedImage.url
+        : null;
+    const transformInputs = useMemo(() => {
+        if (mode === 'single') {
+            const source = replacePhotoBackground ? currentBackgroundSource ?? imageSrc : imageSrc;
+            return source ? [source] : [];
+        }
+        return Array.from(new Set(
+            [imageSrc, ...comboGroups.map((group) => group.imageSrc)]
+                .filter((source): source is string => Boolean(source))
+                .map((source) => replacePhotoBackground ? comboBackgroundSources[source] ?? source : source),
+        ));
+    }, [mode, imageSrc, comboGroups, replacePhotoBackground, currentBackgroundSource, comboBackgroundSources]);
+    const transformSignature = JSON.stringify([transformInputs, rotation, flipHorizontal, flipVertical]);
+
+    useEffect(() => {
+        if (transformInputs.length === 0) {
+            setTransformedSources({});
+            setIsTransforming(false);
+            return;
+        }
+
+        let cancelled = false;
+        const generatedUrls: string[] = [];
+        const previousUrls = [...transformUrlsRef.current];
+        setIsTransforming(rotation !== 0 || flipHorizontal || flipVertical);
+
+        Promise.all(transformInputs.map(async (source) => {
+            const transformed = await createTransformedImage(source, rotation, flipHorizontal, flipVertical);
+            if (transformed !== source) {
+                if (cancelled) URL.revokeObjectURL(transformed);
+                else generatedUrls.push(transformed);
+            }
+            return [source, transformed] as const;
+        }))
+            .then((entries) => {
+                if (!cancelled) {
+                    setTransformedSources(Object.fromEntries(entries));
+                    setTransformedSignature(transformSignature);
+                    for (const url of generatedUrls) transformUrlsRef.current.add(url);
+                    generatedUrls.length = 0;
+                    if (mode === 'single' && entries[0]) {
+                        singlePreviewTransformRef.current = {imageSrc: imageSrc ?? '', source: entries[0][1]};
+                    }
+                    const nextUrls = new Set(entries.map(([, url]) => url));
+                    const supersededUrls = previousUrls.filter((url) => !nextUrls.has(url));
+                    if (supersededUrls.length > 0) {
+                        window.setTimeout(() => {
+                            supersededUrls.forEach((url) => {
+                                URL.revokeObjectURL(url);
+                            });
+                        }, 1000);
+                        supersededUrls.forEach((url) => transformUrlsRef.current.delete(url));
+                    }
+                    const activeBackgroundUrls = new Set<string>();
+                    if (
+                        mode === 'single' &&
+                        replacePhotoBackground &&
+                        backgroundRemovedImage?.source === imageSrc
+                    ) {
+                        activeBackgroundUrls.add(backgroundRemovedImage.url);
+                    }
+                    if (mode === 'combo' && replacePhotoBackground) {
+                        const activeSources = new Set(
+                            [imageSrc, ...comboGroups.map((group) => group.imageSrc)].filter(
+                                (source): source is string => Boolean(source),
+                            ),
+                        );
+                        activeSources.forEach((source) => {
+                            const url = comboBackgroundBySourceRef.current.get(source);
+                            if (url) activeBackgroundUrls.add(url);
+                        });
+                    }
+                    for (const [urls, activeUrls] of [
+                        [backgroundUrlsRef.current, mode === 'single' ? activeBackgroundUrls : new Set<string>()],
+                        [comboBackgroundUrlsRef.current, mode === 'combo' ? activeBackgroundUrls : new Set<string>()],
+                    ] as const) {
+                        for (const url of urls) {
+                            if (activeUrls.has(url)) continue;
+                            urls.delete(url);
+                            window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+                        }
+                    }
+                }
+            })
+            .catch((error: unknown) => {
+                if (!cancelled) {
+                    setExportError(error instanceof Error ? error.message : 'Unable to transform the photo.');
+                }
+            })
+            .finally(() => {
+                if (!cancelled) setIsTransforming(false);
+            });
+
+        return () => {
+            cancelled = true;
+            generatedUrls.forEach((url) => URL.revokeObjectURL(url));
+        };
+    }, [transformInputs, rotation, flipHorizontal, flipVertical, transformSignature, imageSrc, mode]);
 
     const singleTarget = useMemo(
         () => calculateTargetDimensions(widthValue, heightValue, unit, dpi),
@@ -211,15 +452,17 @@ export function App() {
     }, [sheet, comboGroups, dpi, imageSrc]);
 
     const comboPackResult = useMemo(() => {
-        if (!packResult || !replacePhotoBackground) return packResult;
+        if (!packResult) return null;
         return {
             ...packResult,
             placed: packResult.placed.map((rect) => ({
                 ...rect,
-                imageSrc: comboBackgroundSources[rect.imageSrc] ?? rect.imageSrc,
+                imageSrc: transformedSources[
+                    replacePhotoBackground ? comboBackgroundSources[rect.imageSrc] ?? rect.imageSrc : rect.imageSrc
+                ] ?? (replacePhotoBackground ? comboBackgroundSources[rect.imageSrc] ?? rect.imageSrc : rect.imageSrc),
             })),
         };
-    }, [packResult, replacePhotoBackground, comboBackgroundSources]);
+    }, [packResult, replacePhotoBackground, comboBackgroundSources, transformedSources, transformedSignature, transformSignature]);
 
     const loadSelectedFile = (file: File) => {
         const validationError = validateImageFile(file);
@@ -231,6 +474,13 @@ export function App() {
         setUploadNotice(null);
         setExportError(null);
         setExportSuccess(false);
+        history.reset();
+        setBackgroundBrushStrokes([]);
+        singlePreviewTransformRef.current = null;
+        setRotation(0);
+        setFlipHorizontal(false);
+        setFlipVertical(false);
+        setShowOriginalPreview(false);
         setCrop({x: 0, y: 0});
         setZoom(1);
         setCroppedAreaPixels(null);
@@ -247,9 +497,15 @@ export function App() {
     };
 
     const handleClearImage = () => {
-        for (const group of comboGroups) {
-            if (group.imageSrc) URL.revokeObjectURL(group.imageSrc);
-        }
+        comboPhotoUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+        comboPhotoUrlsRef.current.clear();
+        history.reset();
+        setBackgroundBrushStrokes([]);
+        singlePreviewTransformRef.current = null;
+        setRotation(0);
+        setFlipHorizontal(false);
+        setFlipVertical(false);
+        setShowOriginalPreview(false);
         setComboGroups(INITIAL_COMBO_GROUPS);
         setImageSrc(null);
         setSourceFileName(null);
@@ -268,6 +524,8 @@ export function App() {
         ) {
             return;
         }
+        if (nextW === widthValue && nextH === heightValue && nextUnit === unit) return;
+        history.record();
         setWidthValue(nextW);
         setHeightValue(nextH);
         setUnit(nextUnit);
@@ -275,12 +533,58 @@ export function App() {
     };
 
     const handleResetView = () => {
+        if (crop.x === 0 && crop.y === 0 && zoom === 1 && rotation === 0 && !flipHorizontal && !flipVertical) return;
+        history.record();
         setCrop({x: 0, y: 0});
         setZoom(1);
+        setRotation(0);
+        setFlipHorizontal(false);
+        setFlipVertical(false);
+    };
+
+    const handleApplySavedPreset = (preset: SavedPreset) => {
+        if (
+            !isValidOutputDimension(preset.width, preset.unit, preset.dpi) ||
+            !isValidOutputDimension(preset.height, preset.unit, preset.dpi)
+        ) {
+            setUploadNotice(`Saved preset dimensions must be within ${MAX_OUTPUT_PX}px per side at ${preset.dpi} DPI.`);
+            return;
+        }
+        history.record();
+        setUploadNotice(null);
+        setWidthValue(preset.width);
+        setHeightValue(preset.height);
+        setUnit(preset.unit);
+        setDpi(preset.dpi);
+        setBorder({...preset.border});
+        setBeautify({...preset.beautify});
+        setExportSuccess(false);
+    };
+
+    const handleRotate = (degrees: number) => {
+        history.record();
+        setRotation((current) => (current + degrees + 360) % 360);
+        setCrop({x: 0, y: 0});
+        setZoom(1);
+        setCroppedAreaPixels(null);
+        setExportSuccess(false);
+    };
+
+    const handleFlipHorizontal = () => {
+        history.record();
+        setFlipHorizontal((current) => !current);
+        setCroppedAreaPixels(null);
+        setExportSuccess(false);
+    };
+
+    const handleFlipVertical = () => {
+        history.record();
+        setFlipVertical((current) => !current);
+        setCroppedAreaPixels(null);
+        setExportSuccess(false);
     };
 
     const handleApplyComboTemplate = (templateId: string) => {
-        setExportSuccess(false);
         const templateDimensions: [number, DimensionUnit][] =
             templateId === '4x5-2x2-fill-1x1'
                 ? [[4, 'in'], [5, 'in'], [2, 'in'], [1, 'in']]
@@ -293,6 +597,8 @@ export function App() {
             setComboValidationError(`Template dimensions cannot exceed ${MAX_OUTPUT_PX}px per side at ${dpi} DPI.`);
             return;
         }
+        history.record();
+        setExportSuccess(false);
         setComboValidationError(null);
         if (templateId === '4x5-2x2-fill-1x1') {
             const nextSheet: SheetConfig = {...sheet, width: 4, height: 5, unit: 'in', gapMm: 0};
@@ -333,10 +639,49 @@ export function App() {
     };
 
     const handleAddGroup = () => {
+        history.record();
         setComboGroups((prev) => [
             ...prev,
             {id: `slot-${Date.now()}`, width: 1, height: 1, unit: sheet.unit, quantity: 1},
         ]);
+    };
+
+    const handleBatchUpload = (files: File[]) => {
+        const validFiles: File[] = [];
+        const rejectedNames: string[] = [];
+        for (const file of files) {
+            const error = validateImageFile(file);
+            if (error) rejectedNames.push(file.name);
+            else validFiles.push(file);
+        }
+
+        if (validFiles.length === 0) {
+            if (files.length > 0) setUploadNotice(`No photos were added. Unsupported files: ${rejectedNames.join(', ')}`);
+            return;
+        }
+
+        const groupTemplate = comboGroups[0] ?? {width: 1, height: 1, unit: sheet.unit};
+        history.record();
+        const addedGroups = validFiles.map((file, index): ComboSlotGroup => {
+            const imageSrc = URL.createObjectURL(file);
+            comboPhotoUrlsRef.current.add(imageSrc);
+            return {
+                id: `batch-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 7)}`,
+                width: groupTemplate.width,
+                height: groupTemplate.height,
+                unit: groupTemplate.unit,
+                quantity: 1,
+                imageSrc,
+                fileName: file.name,
+            };
+        });
+        setComboGroups((current) => [...current, ...addedGroups]);
+        setUploadNotice(
+            rejectedNames.length > 0
+                ? `Added ${validFiles.length} photo${validFiles.length === 1 ? '' : 's'}. Unsupported files skipped: ${rejectedNames.join(', ')}`
+                : null,
+        );
+        setExportSuccess(false);
     };
 
     const handleSheetChange = (nextSheet: SheetConfig) => {
@@ -348,6 +693,7 @@ export function App() {
             return;
         }
         setComboValidationError(null);
+        history.record();
         setSheet(nextSheet);
         setExportSuccess(false);
     };
@@ -364,21 +710,20 @@ export function App() {
             return;
         }
         setComboValidationError(null);
+        history.record();
+        if (patch.imageSrc) comboPhotoUrlsRef.current.add(patch.imageSrc);
         setComboGroups((prev) =>
             prev.map((g) => {
                 if (g.id !== groupId) return g;
-                if (patch.imageSrc && g.imageSrc && patch.imageSrc !== g.imageSrc) {
-                    URL.revokeObjectURL(g.imageSrc);
-                }
                 return {...g, ...patch};
             }),
         );
     };
 
     const handleRemoveGroup = (groupId: string) => {
+        if (!comboGroups.some((group) => group.id === groupId)) return;
+        history.record();
         setComboGroups((prev) => {
-            const target = prev.find((g) => g.id === groupId);
-            if (target?.imageSrc) URL.revokeObjectURL(target.imageSrc);
             return prev.filter((g) => g.id !== groupId);
         });
     };
@@ -403,35 +748,41 @@ export function App() {
         try {
             if (mode === 'single') {
                 if (!croppedAreaPixels) return;
-                const blob = await exportCroppedImage({
-                    imageSrc: replacePhotoBackground ? backgroundRemovedSrc ?? imageSrc : imageSrc,
+                const imageBlob = await exportCroppedImage({
+                    imageSrc: transformedSingleSource ?? imageSrc,
                     pixelCrop: croppedAreaPixels,
                     targetWidthPx: singleTarget.widthPx,
                     targetHeightPx: singleTarget.heightPx,
-                    format,
+                    format: format === 'jpg' ? 'jpg' : 'png',
                     quality: jpgQuality,
                     border,
                     dpi,
                     backgroundColor: replacePhotoBackground ? photoBackgroundColor : undefined,
                     beautify,
                 });
+                const blob = format === 'pdf'
+                    ? await exportImageAsPdf(imageBlob, singleTarget.widthPx, singleTarget.heightPx, dpi)
+                    : imageBlob;
                 const fileName = buildExportFileName(sourceFileName, singleTarget, format);
                 triggerBlobDownload(blob, fileName);
             } else {
                 if (!packResult || packResult.placed.length === 0) return;
-                const blob = await exportComboSheetImage({
+                const imageBlob = await exportComboSheetImage({
                     sheetWidthPx: packResult.sheetWidthPx,
                     sheetHeightPx: packResult.sheetHeightPx,
                     backgroundColor: sheet.backgroundColor,
                     showCutGuides: sheet.showCutGuides,
                     placedRects: comboPackResult?.placed ?? packResult.placed,
-                    format,
+                    format: format === 'jpg' ? 'jpg' : 'png',
                     quality: jpgQuality,
                     border,
                     dpi,
                     photoBackgroundColor: replacePhotoBackground ? photoBackgroundColor : undefined,
                     beautify,
                 });
+                const blob = format === 'pdf'
+                    ? await exportImageAsPdf(imageBlob, packResult.sheetWidthPx, packResult.sheetHeightPx, dpi)
+                    : imageBlob;
                 const fileName = buildExportFileName(sourceFileName, sheetTarget, format, 'combo-sheet');
                 triggerBlobDownload(blob, fileName);
             }
@@ -448,18 +799,29 @@ export function App() {
 
     const activeTarget = mode === 'single' ? singleTarget : sheetTarget;
     const canExport =
-        mode === 'single'
-            ? Boolean(croppedAreaPixels) &&
-            (!replacePhotoBackground || Boolean(backgroundRemovedSrc))
-            : Boolean(
-                comboPackResult &&
-                comboPackResult.placed.length > 0 &&
-                (!replacePhotoBackground ||
-                    (!isProcessingComboBackgrounds &&
-                        comboPackResult.placed.every((rect) =>
-                            Object.values(comboBackgroundSources).includes(rect.imageSrc),
-                        ))),
-            );
+        !isTransforming &&
+        !isRemovingBackground &&
+        !isProcessingComboBackgrounds &&
+        transformedSignature === transformSignature && (
+            mode === 'single'
+                ? Boolean(croppedAreaPixels) &&
+                (!replacePhotoBackground || Boolean(currentBackgroundSource))
+                : Boolean(
+                    comboPackResult &&
+                    comboPackResult.placed.length > 0 &&
+                    (!replacePhotoBackground ||
+                        (!isProcessingComboBackgrounds &&
+                            comboPackResult.placed.every((rect) =>
+                                Object.values(comboBackgroundSources).includes(rect.imageSrc),
+                            ))),
+                )
+        );
+    const singleDisplaySource = replacePhotoBackground ? currentBackgroundSource ?? imageSrc : imageSrc;
+    const transformedSingleSource = singleDisplaySource && transformedSignature === transformSignature
+        ? transformedSources[singleDisplaySource] ?? singleDisplaySource
+        : singlePreviewTransformRef.current?.imageSrc === imageSrc
+            ? singlePreviewTransformRef.current.source
+            : singleDisplaySource;
 
     return (
         <div className="flex min-h-screen flex-col bg-slate-950 text-slate-100">
@@ -535,6 +897,28 @@ export function App() {
                             />
                             <button
                                 type="button"
+                                onClick={history.undo}
+                                disabled={!history.canUndo}
+                                aria-label="Undo"
+                                title="Undo (Ctrl+Z)"
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
+                            >
+                                <Undo2 className="h-3.5 w-3.5"/>
+                                <span className="hidden sm:inline">Undo</span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={history.redo}
+                                disabled={!history.canRedo}
+                                aria-label="Redo"
+                                title="Redo (Ctrl+Shift+Z)"
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
+                            >
+                                <Redo2 className="h-3.5 w-3.5"/>
+                                <span className="hidden sm:inline">Redo</span>
+                            </button>
+                            <button
+                                type="button"
                                 onClick={() => replaceInputRef.current?.click()}
                                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-slate-600 hover:bg-slate-800"
                             >
@@ -575,19 +959,30 @@ export function App() {
                     className="mx-auto grid w-full max-w-7xl flex-1 grid-cols-1 gap-6 p-4 sm:p-6 lg:grid-cols-[1fr_380px]">
                     {mode === 'single' ? (
                         <CropWorkspace
-                            imageSrc={replacePhotoBackground ? backgroundRemovedSrc ?? imageSrc : imageSrc}
+                            imageSrc={transformedSingleSource ?? imageSrc}
+                            originalImageSrc={imageSrc}
                             aspectRatio={singleTarget.aspectRatio}
                             targetWidthPx={singleTarget.widthPx}
                             targetHeightPx={singleTarget.heightPx}
                             dpi={dpi}
                             border={border}
-                            backgroundColor={replacePhotoBackground ? photoBackgroundColor : undefined}
+                            backgroundColor={!showOriginalPreview && replacePhotoBackground ? photoBackgroundColor : undefined}
                             beautify={beautify}
                             crop={crop}
                             zoom={zoom}
                             showGrid={showGrid}
-                            onCropChange={setCrop}
-                            onZoomChange={setZoom}
+                            showOriginal={showOriginalPreview}
+                            onToggleOriginal={() => setShowOriginalPreview((current) => !current)}
+                            onCropChange={(nextCrop) => {
+                                if (nextCrop.x === crop.x && nextCrop.y === crop.y) return;
+                                history.record();
+                                setCrop(nextCrop);
+                            }}
+                            onZoomChange={(nextZoom) => {
+                                if (nextZoom === zoom) return;
+                                history.record();
+                                setZoom(nextZoom);
+                            }}
                             onToggleGrid={() => setShowGrid((prev) => !prev)}
                             onResetView={handleResetView}
                             onCropComplete={setCroppedAreaPixels}
@@ -596,11 +991,13 @@ export function App() {
                         comboPackResult && (
                             <ComboSheetWorkspace
                                 sheet={sheet}
-                                packResult={comboPackResult}
+                                packResult={showOriginalPreview ? packResult! : comboPackResult}
                                 border={border}
                                 dpi={dpi}
                                 beautify={beautify}
-                                photoBackgroundColor={replacePhotoBackground ? photoBackgroundColor : undefined}
+                                photoBackgroundColor={!showOriginalPreview && replacePhotoBackground ? photoBackgroundColor : undefined}
+                                showOriginal={showOriginalPreview}
+                                onToggleOriginal={() => setShowOriginalPreview((current) => !current)}
                             />
                         )
                     )}
@@ -608,17 +1005,30 @@ export function App() {
                     <aside
                         className="flex flex-col justify-between gap-5 rounded-2xl border border-slate-800 bg-slate-900/60 p-4 sm:p-5">
                         {mode === 'single' ? (
-                            <PresetSelector
-                                widthValue={widthValue}
-                                heightValue={heightValue}
-                                unit={unit}
-                                dpi={dpi}
-                                onChangeDimensions={handleChangeDimensions}
-                                onChangeDpi={(nextDpi) => {
-                                    setDpi(nextDpi);
-                                    setExportSuccess(false);
-                                }}
-                            />
+                            <>
+                                <PresetSelector
+                                    widthValue={widthValue}
+                                    heightValue={heightValue}
+                                    unit={unit}
+                                    dpi={dpi}
+                                    onChangeDimensions={handleChangeDimensions}
+                                    onChangeDpi={(nextDpi) => {
+                                        if (nextDpi === dpi) return;
+                                        history.record();
+                                        setDpi(nextDpi);
+                                        setExportSuccess(false);
+                                    }}
+                                />
+                                <SavedPresetsControls
+                                    width={widthValue}
+                                    height={heightValue}
+                                    unit={unit}
+                                    dpi={dpi}
+                                    border={border}
+                                    beautify={beautify}
+                                    onApply={handleApplySavedPreset}
+                                />
+                            </>
                         ) : (
                             <ComboSheetControls
                                 sheet={sheet}
@@ -643,7 +1053,9 @@ export function App() {
                                         setComboValidationError(`Current sizes cannot exceed ${MAX_OUTPUT_PX}px per side at ${nextDpi} DPI.`);
                                         return;
                                     }
+                                    if (nextDpi === dpi) return;
                                     setComboValidationError(null);
+                                    history.record();
                                     setDpi(nextDpi);
                                     setExportSuccess(false);
                                 }}
@@ -652,15 +1064,38 @@ export function App() {
                                 onUpdateGroup={handleUpdateGroup}
                                 onRemoveGroup={handleRemoveGroup}
                                 onFillRemainingWithGroup={handleFillRemainingWithGroup}
+                                onBatchUpload={handleBatchUpload}
                             />
                         )}
 
-                        <BorderControls border={border} dpi={dpi} onChange={setBorder}/>
+                        <TransformControls
+                            rotation={rotation}
+                            flipHorizontal={flipHorizontal}
+                            flipVertical={flipVertical}
+                            onRotate={handleRotate}
+                            onFlipHorizontal={handleFlipHorizontal}
+                            onFlipVertical={handleFlipVertical}
+                        />
+
+                        <BorderControls
+                            border={border}
+                            dpi={dpi}
+                            onChange={(next) => {
+                                if (next.sizeMm === border.sizeMm && next.color === border.color) return;
+                                history.record();
+                                setBorder(next);
+                                setExportSuccess(false);
+                            }}
+                        />
 
                         {(mode === 'single' || mode === 'combo') && (
                             <BeautifyControls
                                 value={beautify}
                                 onChange={(next) => {
+                                    if (Object.keys(next).every(
+                                        (key) => next[key as keyof BeautifyConfig] === beautify[key as keyof BeautifyConfig],
+                                    )) return;
+                                    history.record();
                                     setBeautify(next);
                                     setExportSuccess(false);
                                 }}
@@ -680,20 +1115,45 @@ export function App() {
                                 }
                                 error={backgroundError}
                                 onEnabledChange={(enabled) => {
+                                    if (enabled === replacePhotoBackground) return;
+                                    history.record();
                                     setReplacePhotoBackground(enabled);
                                     setExportSuccess(false);
                                 }}
                                 onColorChange={(color) => {
+                                    if (color === photoBackgroundColor) return;
+                                    history.record();
                                     setPhotoBackgroundColor(color);
                                     setExportSuccess(false);
                                 }}
                                 onToleranceChange={(tolerance) => {
+                                    if (tolerance === backgroundTolerance) return;
+                                    history.record();
                                     setBackgroundTolerance(tolerance);
                                     setExportSuccess(false);
                                 }}
                                 onEdgeSoftnessChange={(softness) => {
+                                    if (softness === backgroundEdgeSoftness) return;
+                                    history.record();
                                     setBackgroundEdgeSoftness(softness);
                                     setExportSuccess(false);
+                                }}
+                                brushSource={mode === 'single' ? imageSrc : null}
+                                brushStrokes={backgroundBrushStrokes}
+                                brushMode={backgroundBrushMode}
+                                brushRadius={backgroundBrushRadius}
+                                brushTolerance={backgroundTolerance}
+                                brushEdgeSoftness={backgroundEdgeSoftness}
+                                onBrushModeChange={setBackgroundBrushMode}
+                                onBrushRadiusChange={setBackgroundBrushRadius}
+                                onAddBrushStroke={(stroke) => {
+                                    history.record();
+                                    setBackgroundBrushStrokes((current) => [...current, stroke]);
+                                }}
+                                onClearBrush={() => {
+                                    if (backgroundBrushStrokes.length === 0) return;
+                                    history.record();
+                                    setBackgroundBrushStrokes([]);
                                 }}
                             />
                         )}

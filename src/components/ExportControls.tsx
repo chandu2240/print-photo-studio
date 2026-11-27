@@ -53,7 +53,7 @@ export function ExportControls({
 
       {/* Format selector */}
       <div className="grid grid-cols-2 gap-2 rounded-xl border border-slate-800 bg-slate-950/80 p-1">
-        {(['png', 'jpg'] as const).map((fmt) => (
+        {(['png', 'jpg', 'pdf'] as const).map((fmt) => (
           <button
             key={fmt}
             type="button"

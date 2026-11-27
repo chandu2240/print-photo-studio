@@ -1,8 +1,8 @@
 import type {
     BeautifyConfig,
     BorderConfig,
-    ExportFormat,
     PixelArea,
+    RasterExportFormat,
     PlacedComboRect,
 } from '../types/cropper';
 import {DEFAULT_DPI, mmToPixels} from './dimensions';
@@ -128,7 +128,7 @@ export function drawCroppedToCanvas(
     pixelCrop: PixelArea,
     targetWidthPx: number,
     targetHeightPx: number,
-    format: ExportFormat,
+    format: RasterExportFormat,
     border?: BorderConfig,
     dpi: number = DEFAULT_DPI,
     backgroundColor?: string,
@@ -173,7 +173,7 @@ export interface ExportCropOptions {
     pixelCrop: PixelArea;
     targetWidthPx: number;
     targetHeightPx: number;
-    format: ExportFormat;
+    format: RasterExportFormat;
     quality?: number;
     border?: BorderConfig;
     dpi?: number;
@@ -217,7 +217,7 @@ export interface ExportComboSheetOptions {
     backgroundColor: string;
     showCutGuides: boolean;
     placedRects: PlacedComboRect[];
-    format: ExportFormat;
+    format: RasterExportFormat;
     quality?: number;
     border?: BorderConfig;
     dpi?: number;
@@ -261,35 +261,70 @@ export async function exportComboSheetImage({
         const srcW = img.naturalWidth || img.width;
         const srcH = img.naturalHeight || img.height;
         const borderPx = resolveClampedBorderPx(border, dpi, rect.widthPx, rect.heightPx);
-
-        const innerX = rect.xPx + borderPx;
-        const innerY = rect.yPx + borderPx;
-        const innerW = rect.widthPx - borderPx * 2;
-        const innerH = rect.heightPx - borderPx * 2;
+        const bleedPx = rect.bleedPx ?? 0;
+        const footprintX = rect.xPx - bleedPx;
+        const footprintY = rect.yPx - bleedPx;
+        const footprintW = rect.widthPx + bleedPx * 2;
+        const footprintH = rect.heightPx + bleedPx * 2;
 
         if (borderPx > 0 && border) {
             ctx.fillStyle = border.color;
             ctx.fillRect(rect.xPx, rect.yPx, rect.widthPx, rect.heightPx);
         }
 
-        const coverCrop = computeCoverCropArea(srcW, srcH, innerW / innerH);
+        const coverCrop = computeCoverCropArea(srcW, srcH, footprintW / footprintH);
         if (photoBackgroundColor) {
             ctx.fillStyle = photoBackgroundColor;
-            ctx.fillRect(innerX, innerY, innerW, innerH);
+            ctx.fillRect(footprintX, footprintY, footprintW, footprintH);
         }
         ctx.save();
         ctx.filter = buildBeautifyFilter(beautify);
-        drawSteppedRegion(img, coverCrop, ctx, innerX, innerY, innerW, innerH);
+        drawSteppedRegion(img, coverCrop, ctx, footprintX, footprintY, footprintW, footprintH);
         ctx.restore();
 
-        if (showCutGuides) {
+        if (borderPx > 0 && border) {
             ctx.save();
-            ctx.strokeStyle = 'rgba(100, 116, 139, 0.55)';
-            ctx.lineWidth = Math.max(1, Math.round(dpi / 150));
-            ctx.setLineDash([8, 6]);
-            ctx.strokeRect(rect.xPx + 0.5, rect.yPx + 0.5, rect.widthPx - 1, rect.heightPx - 1);
+            ctx.strokeStyle = border.color;
+            ctx.lineWidth = borderPx * 2;
+            ctx.strokeRect(
+                rect.xPx + borderPx / 2,
+                rect.yPx + borderPx / 2,
+                rect.widthPx - borderPx,
+                rect.heightPx - borderPx,
+            );
             ctx.restore();
         }
+
+    }
+
+    if (showCutGuides) {
+        ctx.save();
+        ctx.strokeStyle = '#334155';
+        ctx.lineWidth = Math.max(1, dpi / 300);
+        ctx.setLineDash([]);
+        const markLength = mmToPixels(2, dpi);
+        const markGap = mmToPixels(0.75, dpi);
+        for (const rect of placedRects) {
+            const x1 = rect.xPx;
+            const y1 = rect.yPx;
+            const x2 = rect.xPx + rect.widthPx;
+            const y2 = rect.yPx + rect.heightPx;
+            const corners = [
+                {x: x1, y: y1, sx: -1, sy: -1},
+                {x: x2, y: y1, sx: 1, sy: -1},
+                {x: x1, y: y2, sx: -1, sy: 1},
+                {x: x2, y: y2, sx: 1, sy: 1},
+            ];
+            for (const corner of corners) {
+                ctx.beginPath();
+                ctx.moveTo(corner.x + corner.sx * markGap, corner.y);
+                ctx.lineTo(corner.x + corner.sx * (markGap + markLength), corner.y);
+                ctx.moveTo(corner.x, corner.y + corner.sy * markGap);
+                ctx.lineTo(corner.x, corner.y + corner.sy * (markGap + markLength));
+                ctx.stroke();
+            }
+        }
+        ctx.restore();
     }
 
     return canvasToBlob(canvas, format, quality);
@@ -297,7 +332,7 @@ export async function exportComboSheetImage({
 
 function canvasToBlob(
     canvas: HTMLCanvasElement,
-    format: ExportFormat,
+    format: RasterExportFormat,
     quality: number,
 ): Promise<Blob> {
     const mimeType = format === 'png' ? 'image/png' : 'image/jpeg';
